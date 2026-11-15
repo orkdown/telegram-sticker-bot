@@ -1,0 +1,54 @@
+# Sensitive configuration & API credentials
+config.json
+.env
+*.env.local
+
+# Databases & local user state
+database/*.db
+database/*.sqlite
+database/*.sqlite3
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary & runtime files
+temp/
+tmp/
+*.log
+
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Build artifacts & executables
+build/
+dist/
+_internal/
+*.spec
+*.exe
+*.dll
+*.pyd
+*.zip
+*.tar.gz
+*.iss
+Setup_TelegramStickerBot.exe
+
+# Portable Windows binaries & local AI models
+bin/
+models/
+*.onnx
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini

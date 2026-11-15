@@ -1,0 +1,18 @@
+[Unit]
+Description=Telegram Sticker & Video Bot Service
+After=network.target
+
+[Service]
+Type=simple
+# Replace 'ubuntu' with your server user if running as non-root (e.g. root)
+User=root
+WorkingDirectory=/opt/stickerbot
+EnvironmentFile=/opt/stickerbot/.env
+ExecStart=/opt/stickerbot/venv/bin/python main.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

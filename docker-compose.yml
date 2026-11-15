@@ -1,0 +1,10 @@
+services:
+  stickerbot:
+    build: .
+    container_name: telegram-sticker-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./database:/app/database
+      - ./temp:/app/temp

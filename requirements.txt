@@ -1,0 +1,8 @@
+aiogram>=3.14.0
+aiosqlite>=0.20.0
+Pillow>=10.4.0
+rembg>=2.0.60
+onnxruntime>=1.18.0
+python-dotenv>=1.0.1
+aiofiles>=24.1.0
+numpy>=1.26.0
