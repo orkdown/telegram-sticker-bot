@@ -1,9 +1,10 @@
+from __future__ import annotations
 import os
 import re
 import uuid
 import asyncio
 from pathlib import Path
-from typing import Optional, Tuple, List, Dict
+from typing import Optional, Tuple, List, Dict, Any
 from PIL import Image
 
 from aiogram import Router, F, Bot
