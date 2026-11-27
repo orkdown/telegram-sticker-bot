@@ -236,6 +236,8 @@ class TestEmoteBuilder(unittest.TestCase):
                 }
             )
             mock_state.clear = AsyncMock()
+            mock_state.get_state = AsyncMock(return_value=None)
+            mock_state.update_data = AsyncMock()
 
             ok, res_text, stk_id, uid, pack_name = await media_handlers.process_and_add_to_pack(
                 bot=mock_bot,
@@ -270,6 +272,70 @@ class TestEmoteBuilder(unittest.TestCase):
             self.assertTrue(ok_ov)
             self.assertEqual(new_pack["sticker_type"], "custom_emoji")
             self.assertEqual(new_pack["title"], "Twitch Pack #2")
+
+        asyncio.run(run())
+
+    def test_clone_entire_sticker_set_and_keyboards(self):
+        from keyboards.inline import get_own_sticker_keyboard, get_external_sticker_keyboard
+
+        # Verify keyboards include emote & pack-cloning actions
+        kb_own = get_own_sticker_keyboard("stk_1", "uid_1", "my_pack_by_bot", emoji="🔥")
+        own_texts = [btn.text for row in kb_own.inline_keyboard for btn in row]
+        self.assertTrue(any("В эмоут-пак" in t for t in own_texts))
+        self.assertTrue(any("Весь пак" in t for t in own_texts))
+
+        kb_ext = get_external_sticker_keyboard("stk_2", emoji="😎", set_name="other_pack")
+        ext_texts = [btn.text for row in kb_ext.inline_keyboard for btn in row]
+        self.assertTrue(any("Добавить как эмоут" in t for t in ext_texts))
+        self.assertTrue(any("Эмоуты (100×100)" in t for t in ext_texts))
+
+        # Prepare real WebP and GIF->WebM source files for download_file mock
+        src_webp = self.tmp_dir / "src.webp"
+        Image.new("RGBA", (512, 256), (200, 100, 50, 255)).save(src_webp, "WEBP")
+
+        async def run():
+            await db_module.init_db()
+            mock_bot = MagicMock()
+            mock_bot.get_me = AsyncMock(return_value=SimpleNamespace(username="teststickerbot"))
+            mock_bot.get_sticker_set = AsyncMock(
+                return_value=SimpleNamespace(
+                    title="Meme Pack",
+                    sticker_type="regular",
+                    stickers=[
+                        SimpleNamespace(file_id="f1", file_unique_id="u1", emoji="😂", is_video=False, is_animated=False),
+                        SimpleNamespace(file_id="f2", file_unique_id="u2", emoji="🔥", is_video=False, is_animated=True),
+                    ],
+                )
+            )
+            mock_bot.get_file = AsyncMock(return_value=SimpleNamespace(file_path="stickers/f1.webp", file_size=1234))
+
+            async def fake_download(file_path, destination):
+                shutil.copyfile(src_webp, destination)
+
+            mock_bot.download_file = AsyncMock(side_effect=fake_download)
+            mock_bot.create_new_sticker_set = AsyncMock(return_value=True)
+
+            status_msg = MagicMock()
+            status_msg.edit_text = AsyncMock()
+
+            pack = await media_handlers.clone_entire_sticker_set(
+                bot=mock_bot,
+                status_msg=status_msg,
+                user_id=77,
+                first_name="Cloner",
+                source_set_name="meme_pack",
+                target_type="custom_emoji",
+            )
+            self.assertIsNotNone(pack)
+            self.assertEqual(pack["sticker_type"], "custom_emoji")
+            self.assertEqual(pack["title"], "Meme Pack (Эмоуты)")
+            call_kwargs = mock_bot.create_new_sticker_set.call_args.kwargs
+            self.assertEqual(call_kwargs["sticker_type"], "custom_emoji")
+
+            # Last edit_text should report 1 copied, 1 TGS skipped
+            last_text = status_msg.edit_text.call_args.args[0]
+            self.assertIn("Скопировано: **1** из **2**", last_text)
+            self.assertIn("Пропущено векторных (TGS): **1**", last_text)
 
         asyncio.run(run())
 

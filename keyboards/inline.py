@@ -48,6 +48,9 @@ def get_main_menu_keyboard(user_settings: Dict[str, Any], active_pack: Optional[
             InlineKeyboardButton(text="📁 Мои паки", callback_data="menu:packs")
         ],
         [
+            InlineKeyboardButton(text="😀 Режим эмоут-билдера (100×100)", callback_data="menu:emotes")
+        ],
+        [
             InlineKeyboardButton(text="🎞 MP4 ⇄ GIF Конвертер", callback_data="tool:gif")
         ]
     ]
@@ -71,6 +74,9 @@ def get_packs_keyboard(packs: List[Dict[str, Any]], active_pack_id: Optional[int
     ])
     buttons.append([
         InlineKeyboardButton(text="😀 Создать эмоут-пак (100x100)", callback_data="pack:new_emoji:video")
+    ])
+    buttons.append([
+        InlineKeyboardButton(text="📋 Копировать чужой пак ➔ Эмоуты", callback_data="pack:clone_prompt")
     ])
     buttons.append([
         InlineKeyboardButton(text="📥 Подключить существующий пак", callback_data="pack:import")
@@ -180,24 +186,38 @@ def get_undo_keyboard(new_stk_id: str, file_unique_id: str = "", pack_name: str 
     ])
 
 
-def get_own_sticker_keyboard(sticker_file_id: str, file_unique_id: str = "", set_name: str = "") -> InlineKeyboardMarkup:
+def get_own_sticker_keyboard(
+    sticker_file_id: str,
+    file_unique_id: str = "",
+    set_name: str = "",
+    emoji: str = "⭐"
+) -> InlineKeyboardMarkup:
     k_emoji = store_action({"act": "editemoji", "stk_id": sticker_file_id, "uid": file_unique_id, "pack": set_name})
     k_cover = store_action({"act": "makecover", "stk_id": sticker_file_id, "uid": file_unique_id, "pack": set_name})
     k_restyle_menu = store_action({"act": "restyle_menu", "stk_id": sticker_file_id, "uid": file_unique_id, "pack": set_name})
+    k_to_emote = store_action({"act": "to_emote_stk", "stk_id": sticker_file_id, "emoji": emoji})
     k_del = store_action({"act": "del", "stk_id": sticker_file_id, "uid": file_unique_id, "pack": set_name})
-    return InlineKeyboardMarkup(inline_keyboard=[
+
+    rows = [
         [
             InlineKeyboardButton(text="✏️ Изменить эмодзи", callback_data=f"act:{k_emoji}"),
             InlineKeyboardButton(text="⭐️ Сделать обложкой", callback_data=f"act:{k_cover}")
         ],
         [
-            InlineKeyboardButton(text="🎨 Переделать форму", callback_data=f"act:{k_restyle_menu}")
-        ],
-        [
-            InlineKeyboardButton(text="🗑 Удалить из пака", callback_data=f"act:{k_del}"),
-            InlineKeyboardButton(text="❌ Отмена", callback_data="act:cancel")
+            InlineKeyboardButton(text="🎨 Переделать форму", callback_data=f"act:{k_restyle_menu}"),
+            InlineKeyboardButton(text="😀 В эмоут-пак (100×100)", callback_data=f"act:{k_to_emote}")
         ]
+    ]
+    if set_name:
+        k_clone_pack = store_action({"act": "clone_pack_emoji", "pack": set_name})
+        rows.append([
+            InlineKeyboardButton(text="📦 Весь пак ➔ Эмоуты (100×100)", callback_data=f"act:{k_clone_pack}")
+        ])
+    rows.append([
+        InlineKeyboardButton(text="🗑 Удалить из пака", callback_data=f"act:{k_del}"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data="act:cancel")
     ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_restyle_shape_keyboard(stk_id: str, file_unique_id: str, pack_name: str) -> InlineKeyboardMarkup:
@@ -225,20 +245,38 @@ def get_restyle_shape_keyboard(stk_id: str, file_unique_id: str, pack_name: str)
     ])
 
 
-def get_external_sticker_keyboard(sticker_file_id: str, emoji: str = "⭐") -> InlineKeyboardMarkup:
+def get_external_sticker_keyboard(
+    sticker_file_id: str,
+    emoji: str = "⭐",
+    set_name: str = ""
+) -> InlineKeyboardMarkup:
     k_stock = store_action({"act": "clone_stock", "stk_id": sticker_file_id, "emoji": emoji})
     k_styled = store_action({"act": "clone_styled", "stk_id": sticker_file_id, "emoji": emoji})
-    return InlineKeyboardMarkup(inline_keyboard=[
+    k_emote = store_action({"act": "to_emote_stk", "stk_id": sticker_file_id, "emoji": emoji})
+    rows = [
         [
-            InlineKeyboardButton(text="📥 Добавить в мой пак как есть", callback_data=f"act:{k_stock}")
+            InlineKeyboardButton(text="📥 В активный пак (как есть)", callback_data=f"act:{k_stock}")
         ],
         [
-            InlineKeyboardButton(text="🎨 Добавить с обработкой (форма/обводка)", callback_data=f"act:{k_styled}")
+            InlineKeyboardButton(text="🎨 В активный пак с обработкой", callback_data=f"act:{k_styled}")
         ],
         [
-            InlineKeyboardButton(text="❌ Отмена", callback_data="act:cancel")
+            InlineKeyboardButton(text="😀 Добавить как эмоут (100×100)", callback_data=f"act:{k_emote}")
         ]
+    ]
+    if set_name:
+        k_pack_emoji = store_action({"act": "clone_pack_emoji", "pack": set_name})
+        k_pack_reg = store_action({"act": "clone_pack_regular", "pack": set_name})
+        rows.append([
+            InlineKeyboardButton(text="📦 Весь пак ➔ Эмоуты (100×100)", callback_data=f"act:{k_pack_emoji}")
+        ])
+        rows.append([
+            InlineKeyboardButton(text="📦 Весь пак ➔ Стикеры (512×512)", callback_data=f"act:{k_pack_reg}")
+        ])
+    rows.append([
+        InlineKeyboardButton(text="❌ Отмена", callback_data="act:cancel")
     ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_video_options_keyboard(file_id: str, file_ext: str, is_animation: bool, caption: str = "") -> InlineKeyboardMarkup:

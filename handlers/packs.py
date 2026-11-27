@@ -424,6 +424,78 @@ async def cb_pack_noop(call: CallbackQuery):
     await call.answer()
 
 
+@router.message(Command("clone"))
+async def cmd_clone_pack(message: Message, state: FSMContext):
+    await state.set_state(PackStates.waiting_for_clone_pack)
+    await message.answer(
+        "📋 **Копирование чужого (или своего) пака в Эмоут-пак (100×100)**\n\n"
+        "Отправьте мне:\n"
+        "• **Любой стикер/эмоут** из нужного набора, ИЛИ\n"
+        "• **Ссылку** вида `https://t.me/addstickers/...` или `https://t.me/addemoji/...`\n\n"
+        "Бот полностью скопирует набор в ваш новый эмоут-пак, и вы сможете сразу редактировать его!\n"
+        "Для отмены нажмите /cancel.",
+        parse_mode="Markdown"
+    )
+
+
+@router.callback_query(F.data == "pack:clone_prompt")
+async def cb_clone_pack_prompt(call: CallbackQuery, state: FSMContext):
+    await state.set_state(PackStates.waiting_for_clone_pack)
+    await call.message.answer(
+        "📋 **Копирование набора в Эмоут-пак (100×100)**\n\n"
+        "Отправьте мне **любой стикер** из нужного пака или **ссылку** (`https://t.me/addstickers/...` / `https://t.me/addemoji/...`).\n"
+        "Для отмены нажмите /cancel.",
+        parse_mode="Markdown"
+    )
+    await call.answer()
+
+
+@router.message(PackStates.waiting_for_clone_pack, F.sticker)
+async def process_clone_pack_by_sticker(message: Message, state: FSMContext, bot: Bot):
+    stk = message.sticker
+    if not stk.set_name:
+        await message.answer("⚠️ Этот стикер не привязан к набору. Отправьте стикер из пака или ссылку:")
+        return
+    await state.clear()
+    status_msg = await message.answer("⏳ Загружаю исходный набор...")
+    from handlers.media import clone_entire_sticker_set
+    await clone_entire_sticker_set(
+        bot=bot,
+        status_msg=status_msg,
+        user_id=message.from_user.id,
+        first_name=message.from_user.first_name or "User",
+        source_set_name=stk.set_name,
+        target_type="custom_emoji"
+    )
+
+
+@router.message(PackStates.waiting_for_clone_pack, F.text)
+async def process_clone_pack_by_text(message: Message, state: FSMContext, bot: Bot):
+    text = message.text.strip()
+    if text.startswith("/cancel"):
+        await state.clear()
+        await message.answer("Копирование отменено.")
+        return
+
+    m = re.search(r'(?:https?://t\.me/(?:addstickers|addemoji)/)?([a-zA-Z0-9_]+)', text)
+    if not m:
+        await message.answer("⚠️ Не удалось распознать имя пака. Отправьте ссылку или /cancel:")
+        return
+
+    pack_name = m.group(1)
+    await state.clear()
+    status_msg = await message.answer(f"⏳ Загружаю набор `{pack_name}`...", parse_mode="Markdown")
+    from handlers.media import clone_entire_sticker_set
+    await clone_entire_sticker_set(
+        bot=bot,
+        status_msg=status_msg,
+        user_id=message.from_user.id,
+        first_name=message.from_user.first_name or "User",
+        source_set_name=pack_name,
+        target_type="custom_emoji"
+    )
+
+
 @router.callback_query(F.data == "pack:import")
 async def cb_pack_import(call: CallbackQuery, state: FSMContext):
     await state.set_state(PackStates.waiting_for_import_pack)

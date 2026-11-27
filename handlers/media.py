@@ -14,7 +14,7 @@ from aiogram.fsm.context import FSMContext
 
 from config import TEMP_DIR, MAX_FILE_SIZE_BYTES, SUBPROCESS_KWARGS
 from database import db
-from handlers.states import PackStates, StickerEditStates, ConverterStates
+from handlers.states import PackStates, StickerEditStates, ConverterStates, EmoteBuilderStates
 from services.image_processor import process_image
 from services.video_processor import process_video, convert_image_to_webm_sticker
 from services.gif_converter import convert_to_telegram_animation, convert_to_real_gif_file
@@ -35,7 +35,8 @@ from keyboards.inline import (
     get_restyle_shape_keyboard,
     get_external_sticker_keyboard,
     get_undo_keyboard,
-    get_video_options_keyboard
+    get_video_options_keyboard,
+    get_pack_details_keyboard
 )
 
 router = Router()
@@ -281,7 +282,10 @@ async def process_and_add_to_pack(
             pack_id = await db.create_pack(
                 user_id, pack_name, pack_title, pack_format, sticker_type=pack_type
             )
-            await state.clear()
+            curr_fsm = await state.get_state()
+            await state.update_data(pending_pack_title=None, pending_pack_format=None, pending_pack_type=None)
+            if curr_fsm == PackStates.waiting_for_first_media.state:
+                await state.clear()
             pack_record = await db.get_pack(pack_id)
         else:
             # Check if active pack has reached Telegram limit (200 for custom_emoji, 120 for regular)
@@ -660,6 +664,78 @@ async def handle_photo(message: Message, bot: Bot, state: FSMContext):
     )
 
 
+# --- ISOLATED EMOTE BUILDER MODE (/emotes) ---
+
+async def activate_emote_builder(target_message: Message, user_id: int, first_name: str, state: FSMContext, edit: bool = False):
+    await state.set_state(EmoteBuilderStates.active)
+    emoji_packs = await db.get_user_packs(user_id, sticker_type="custom_emoji")
+    if emoji_packs:
+        active_pack = await db.get_active_pack(user_id)
+        if not active_pack or active_pack.get("sticker_type") != "custom_emoji":
+            await db.update_user_settings(user_id, active_pack_id=emoji_packs[0]["id"])
+            active_pack = emoji_packs[0]
+        await state.update_data(pending_pack_title=None, pending_pack_format=None, pending_pack_type=None)
+        pack_desc = f"Активный эмоут-пак: **{active_pack['title']}** (`https://t.me/addstickers/{active_pack['name']}`)"
+    else:
+        await state.update_data(
+            pending_pack_title=f"{first_name} Эмоуты #1",
+            pending_pack_format="video",
+            pending_pack_type="custom_emoji"
+        )
+        pack_desc = "У вас пока нет эмоут-пака — он **создастся автоматически** при отправке первого файла!"
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📋 Копировать чужой пак ➔ Эмоуты", callback_data="pack:clone_prompt")],
+        [InlineKeyboardButton(text="❌ Выйти из режима эмоутов", callback_data="exit_emotes")]
+    ])
+    text = (
+        "😀 **Изолированный режим: Билдер Эмоутов (100×100)**\n\n"
+        f"{pack_desc}\n\n"
+        "В этом режиме **всё**, что вы отправляете, сразу конвертируется в `100×100` и добавляется в эмоут-пак:\n"
+        "• Картинки, GIF, короткие видео\n"
+        "• Любые **стикеры** (свои или чужие — без лишних вопросов!)\n"
+        "• **`.zip` архивы** с эмоутами (7TV / BTTV / Discord)\n\n"
+        "👉 Отправляйте материалы или скопируйте целый чужой пак кнопкой ниже."
+    )
+    if edit:
+        await target_message.edit_text(text, reply_markup=kb, parse_mode="Markdown")
+    else:
+        await target_message.answer(text, reply_markup=kb, parse_mode="Markdown")
+
+
+@router.message(Command("emotes", "emoji"))
+async def cmd_emotes(message: Message, state: FSMContext):
+    await activate_emote_builder(
+        message,
+        user_id=message.from_user.id,
+        first_name=message.from_user.first_name or "User",
+        state=state,
+        edit=False
+    )
+
+
+@router.callback_query(F.data == "menu:emotes")
+async def cb_menu_emotes(call: CallbackQuery, state: FSMContext):
+    await activate_emote_builder(
+        call.message,
+        user_id=call.from_user.id,
+        first_name=call.from_user.first_name or "User",
+        state=state,
+        edit=True
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data == "exit_emotes")
+async def cb_exit_emotes(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.message.edit_text(
+        "✅ Вы вышли из режима билдера эмоутов.\n"
+        "Бот вернулся в обычный режим работы с активным паком (/packs)."
+    )
+    await call.answer()
+
+
 # --- MEDIA CONVERTER COMMAND (MP4 <-> GIF) ---
 
 @router.message(Command("converter", "gif", "convert"))
@@ -956,7 +1032,7 @@ async def handle_sticker(message: Message, bot: Bot, state: FSMContext):
     pending_title = state_data.get("pending_pack_title")
     curr_state = await state.get_state()
     
-    if pending_title or curr_state == PackStates.waiting_for_first_media:
+    if pending_title or curr_state in (PackStates.waiting_for_first_media.state, EmoteBuilderStates.active.state):
         is_video = sticker.is_video
         ext = ".webm" if is_video else ".webp"
         kind = "video" if is_video else "image"
@@ -998,7 +1074,8 @@ async def handle_sticker(message: Message, bot: Bot, state: FSMContext):
             reply_markup=get_own_sticker_keyboard(
                 sticker.file_id,
                 file_unique_id=sticker.file_unique_id or "",
-                set_name=set_name or ""
+                set_name=set_name or "",
+                emoji=sticker.emoji or "⭐"
             ),
             parse_mode="Markdown"
         )
@@ -1009,16 +1086,243 @@ async def handle_sticker(message: Message, bot: Bot, state: FSMContext):
     text = (
         f"📥 **Обнаружен чужой {fmt_str}!**\n"
         f"Привязанный эмодзи: {sticker.emoji or '⭐'}\n\n"
-        "Как вы хотите добавить его в свой активный стикерпак?"
+        "Выберите действие или скопируйте весь этот набор целиком:"
     )
     await message.answer(
         text,
-        reply_markup=get_external_sticker_keyboard(sticker.file_id, emoji=sticker.emoji or "⭐"),
+        reply_markup=get_external_sticker_keyboard(
+            sticker.file_id,
+            emoji=sticker.emoji or "⭐",
+            set_name=set_name or ""
+        ),
         parse_mode="Markdown"
     )
 
 
 # --- GENERAL ACTION CALLBACK DISPATCHER (16-byte safe keys) ---
+
+async def clone_entire_sticker_set(
+    bot: Bot,
+    status_msg: Message,
+    user_id: int,
+    first_name: str,
+    source_set_name: str,
+    target_type: str = "custom_emoji"
+) -> Optional[Dict[str, Any]]:
+    """
+    Clones an entire Telegram sticker/emoji set into a new editable pack
+    (either 100x100 custom_emoji pack or 512x512 regular pack).
+    """
+    if not source_set_name:
+        await status_msg.edit_text("❌ Не удалось определить исходный набор.")
+        return None
+
+    try:
+        source_set = await bot.get_sticker_set(name=source_set_name)
+    except Exception as e:
+        await status_msg.edit_text(f"❌ Не удалось загрузить набор из Telegram: {e}")
+        return None
+
+    if not source_set or not source_set.stickers:
+        await status_msg.edit_text("⚠️ В исходном наборе нет стикеров.")
+        return None
+
+    is_emoji = (target_type == "custom_emoji")
+    target_size = 100 if is_emoji else 512
+    suffix = " (Эмоуты)" if is_emoji else " (Копия)"
+    new_title = f"{source_set.title[:64 - len(suffix)]}{suffix}"
+
+    bot_info = await bot.get_me()
+    bot_username = bot_info.username
+    new_pack_name = generate_pack_name(bot_username, user_id, new_title)
+    pack_format = "video"  # Unified format accepts both static & animated items
+
+    stickers = source_set.stickers
+    total = len(stickers)
+    await status_msg.edit_text(
+        f"📦 **Копирую набор «{source_set.title}» ({total} шт.)**\n"
+        f"Целевой формат: {'😀 Эмоут-пак (100×100)' if is_emoji else '🎭 Стикерпак (512×512)'}\n"
+        f"⏳ Начинаю обработку...",
+        parse_mode="Markdown"
+    )
+
+    loop = asyncio.get_running_loop()
+    pack_record: Optional[Dict[str, Any]] = None
+    added = 0
+    skipped_tgs = 0
+    failed = 0
+    last_err = ""
+    max_limit = 200 if is_emoji else 120
+
+    for idx, s in enumerate(stickers, start=1):
+        if s.is_animated:
+            skipped_tgs += 1
+            continue
+
+        if idx == 1 or idx % 5 == 0 or idx == total:
+            try:
+                await status_msg.edit_text(
+                    f"📦 **Копирую «{source_set.title}»:** {idx}/{total} (добавлено: {added})",
+                    parse_mode="Markdown"
+                )
+            except Exception:
+                pass
+
+        uid = f"{user_id}_{uuid.uuid4().hex[:8]}"
+        raw_path = ""
+        temp_png = str(TEMP_DIR / f"clone_png_{uid}.png")
+        out_webm = str(TEMP_DIR / f"clone_out_{uid}.webm")
+
+        try:
+            tg_file = await bot.get_file(s.file_id)
+            raw_ext = os.path.splitext(tg_file.file_path or "")[1].lower() or (".webm" if s.is_video else ".webp")
+            raw_path = str(TEMP_DIR / f"clone_raw_{uid}{raw_ext}")
+            await bot.download_file(tg_file.file_path, destination=raw_path)
+
+            is_anim = s.is_video and check_is_animated_media(raw_path)
+            if is_anim:
+                await process_video(
+                    input_path=raw_path,
+                    output_path=out_webm,
+                    shape="fit",
+                    target_size=target_size,
+                    exact_square=is_emoji
+                )
+            else:
+                if raw_ext == ".webm":
+                    cmd_dec = [
+                        "ffmpeg", "-y", "-v", "error",
+                        "-c:v", "libvpx-vp9",
+                        "-i", raw_path,
+                        "-vframes", "1",
+                        "-pix_fmt", "rgba",
+                        temp_png
+                    ]
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd_dec,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        **SUBPROCESS_KWARGS
+                    )
+                    await proc.communicate()
+                    src_img = temp_png
+                else:
+                    src_img = raw_path
+
+                proc_png = str(TEMP_DIR / f"clone_proc_{uid}.png")
+                await loop.run_in_executor(
+                    None,
+                    process_image,
+                    src_img,
+                    proc_png,
+                    "fit",
+                    False,
+                    False,
+                    "PNG",
+                    target_size,
+                    is_emoji
+                )
+                await convert_image_to_webm_sticker(proc_png, out_webm)
+                if os.path.exists(proc_png):
+                    try:
+                        os.remove(proc_png)
+                    except Exception:
+                        pass
+
+            chosen_emoji = s.emoji or "⭐"
+            if pack_record is None:
+                ok, err = await create_new_sticker_pack(
+                    bot=bot,
+                    user_id=user_id,
+                    pack_name=new_pack_name,
+                    title=new_title,
+                    sticker_format=pack_format,
+                    file_path=out_webm,
+                    emoji=chosen_emoji,
+                    sticker_type=target_type
+                )
+                if not ok:
+                    failed += 1
+                    last_err = str(err)
+                    continue
+                pack_id = await db.create_pack(
+                    user_id, new_pack_name, new_title, pack_format, sticker_type=target_type
+                )
+                pack_record = await db.get_pack(pack_id)
+            else:
+                count_now = await db.get_pack_stickers_count(pack_record["id"])
+                if count_now >= max_limit:
+                    ok_ov, _, ov_pack = await auto_create_overflow_pack(
+                        bot=bot,
+                        user_id=user_id,
+                        bot_username=bot_username,
+                        old_pack=pack_record,
+                        file_path=out_webm,
+                        chosen_emoji=chosen_emoji
+                    )
+                    if ok_ov and ov_pack:
+                        pack_record = ov_pack
+                    else:
+                        failed += 1
+                        continue
+                else:
+                    ok, err = await add_sticker_to_pack(
+                        bot=bot,
+                        user_id=user_id,
+                        pack_name=pack_record["name"],
+                        sticker_format=pack_format,
+                        file_path=out_webm,
+                        emoji=chosen_emoji
+                    )
+                    if not ok:
+                        failed += 1
+                        last_err = str(err)
+                        continue
+
+            await db.add_sticker_record(
+                pack_id=pack_record["id"],
+                user_id=user_id,
+                file_id=f"clone_{uid}",
+                file_unique_id=f"clone_{uid}",
+                emoji=chosen_emoji
+            )
+            added += 1
+        except Exception as item_err:
+            failed += 1
+            last_err = str(item_err)
+        finally:
+            for p in (raw_path, temp_png, out_webm):
+                if p and os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
+
+    if not pack_record:
+        await status_msg.edit_text(f"❌ Не удалось скопировать набор: {last_err or 'все элементы пропущены'}")
+        return None
+
+    pack_url = f"https://t.me/addstickers/{pack_record['name']}"
+    report = (
+        f"✅ **Пак полностью скопирован и готов к редактированию!**\n\n"
+        f"📦 Новый пак: **{pack_record['title']}**\n"
+        f"➕ Скопировано: **{added}** из **{total}**\n"
+    )
+    if skipped_tgs:
+        report += f"⏭ Пропущено векторных (TGS): **{skipped_tgs}**\n"
+    if failed:
+        report += f"⚠️ Ошибок: **{failed}** ({last_err})\n"
+    report += f"\n👉 [Открыть в Telegram]({pack_url})"
+
+    await status_msg.edit_text(
+        report,
+        reply_markup=get_pack_details_keyboard(pack_record, is_active=True),
+        parse_mode="Markdown",
+        disable_web_page_preview=False
+    )
+    return pack_record
+
+
 
 @router.callback_query(F.data.startswith("act:"))
 async def cb_action_dispatcher(call: CallbackQuery, bot: Bot, state: FSMContext):
@@ -1337,6 +1641,7 @@ async def cb_action_dispatcher(call: CallbackQuery, bot: Bot, state: FSMContext)
         await call.answer()
         return
 
+
     # 6. Clone external sticker (styled)
     if act == "clone_styled":
         stk_id = action_data.get("stk_id")
@@ -1364,6 +1669,66 @@ async def cb_action_dispatcher(call: CallbackQuery, bot: Bot, state: FSMContext)
         except Exception as e:
             await call.message.edit_text(f"❌ Ошибка добавления: {e}")
         await call.answer()
+        return
+
+
+    # 6b. Add any sticker (own or external) directly as 100x100 emote into emote pack
+    if act == "to_emote_stk":
+        stk_id = action_data.get("stk_id")
+        emoji = action_data.get("emoji", "⭐")
+        user_id = call.from_user.id
+        first_name = call.from_user.first_name or "User"
+        try:
+            active_pack = await db.get_active_pack(user_id)
+            if not active_pack or active_pack.get("sticker_type") != "custom_emoji":
+                emote_packs = await db.get_user_packs(user_id, sticker_type="custom_emoji")
+                if emote_packs:
+                    await db.update_user_settings(user_id, active_pack_id=emote_packs[0]["id"])
+                    await state.update_data(pending_pack_title=None, pending_pack_format=None, pending_pack_type=None)
+                else:
+                    await state.update_data(
+                        pending_pack_title=f"{first_name} Эмоуты #1",
+                        pending_pack_format="video",
+                        pending_pack_type="custom_emoji"
+                    )
+
+            tg_file = await bot.get_file(stk_id)
+            is_video = (tg_file.file_path or "").endswith(".webm")
+            ext = ".webm" if is_video else ".webp"
+            kind = "video" if is_video else "image"
+
+            await handle_media_upload(
+                message=call.message,
+                bot=bot,
+                file_id=stk_id,
+                file_size=tg_file.file_size or 0,
+                file_ext=ext,
+                media_kind=kind,
+                state=state,
+                user_id=user_id,
+                first_name=first_name,
+                forced_emoji=emoji,
+                status_message=call.message,
+                stock_mode=True
+            )
+        except Exception as e:
+            await call.message.edit_text(f"❌ Ошибка добавления эмоута: {e}")
+        await call.answer()
+        return
+
+    # 6c. Clone entire sticker/emoji pack -> custom_emoji or regular pack
+    if act in ("clone_pack_emoji", "clone_pack_regular"):
+        source_set_name = action_data.get("pack", "")
+        target_type = "custom_emoji" if act == "clone_pack_emoji" else "regular"
+        await call.answer("Начинаю копирование пака...")
+        await clone_entire_sticker_set(
+            bot=bot,
+            status_msg=call.message,
+            user_id=call.from_user.id,
+            first_name=call.from_user.first_name or "User",
+            source_set_name=source_set_name,
+            target_type=target_type
+        )
         return
 
     # 7. Video to Sticker
