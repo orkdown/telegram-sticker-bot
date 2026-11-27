@@ -109,6 +109,10 @@ async def process_video(
     
     vf_filters = []
     
+    use_alpha = shape in ("circle", "rounded")
+    if use_alpha or exact_square:
+        vf_filters.insert(0, "format=rgba")
+
     if shape in ("square", "circle"):
         vf_filters.append("crop='min(iw,ih)':'min(iw,ih)'")
         vf_filters.append(f"scale={target_size}:{target_size}:flags=lanczos")
@@ -117,7 +121,6 @@ async def process_video(
         vf_filters.append(
             f"scale={target_size}:{target_size}:force_original_aspect_ratio=decrease:flags=lanczos"
         )
-        vf_filters.append("format=yuva420p")
         vf_filters.append(
             f"pad={target_size}:{target_size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
         )
@@ -134,11 +137,12 @@ async def process_video(
             target_w = max(2, int(round((orig_w * target_size / orig_h) / 2) * 2))
             
     vf_filters.append("fps=30")
+    if use_alpha or exact_square:
+        vf_filters.append("format=yuva420p")
     
-    use_alpha = shape in ("circle", "rounded")
-    
-    # Timecode seek flags
+    # Timecode seek flags & VP9 alpha decoder flag for .webm inputs
     ss_args = ["-ss", str(start_time)] if start_time > 0 else []
+    dec_args = ["-c:v", "libvpx-vp9"] if input_path.lower().endswith(".webm") else []
     
     async def run_ffmpeg(crf: int, bitrate_k: int) -> bool:
         if use_alpha:
@@ -146,11 +150,12 @@ async def process_video(
             filter_complex = (
                 f"[0:v]{','.join(vf_filters)}[v0]; "
                 f"[1:v]scale={target_w}:{target_h}[vmask]; "
-                f"[v0][vmask]alphamerge[out]"
+                f"[v0][vmask]alphamerge,format=yuva420p[out]"
             )
             cmd = [
                 "ffmpeg", "-y",
                 *ss_args,
+                *dec_args,
                 "-i", input_path,
                 "-loop", "1", "-i", str(mask_png),
                 "-filter_complex", filter_complex,
@@ -172,6 +177,7 @@ async def process_video(
             cmd = [
                 "ffmpeg", "-y",
                 *ss_args,
+                *dec_args,
                 "-i", input_path,
                 "-vf", ",".join(vf_filters),
                 "-t", "3.0",
