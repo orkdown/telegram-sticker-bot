@@ -19,6 +19,7 @@ from services.image_processor import process_image
 from services.video_processor import process_video, convert_image_to_webm_sticker
 from services.gif_converter import convert_to_telegram_animation, convert_to_real_gif_file
 from services.emoji_detector import detect_relevant_emoji
+from services.zip_importer import extract_media_from_zip
 from services.action_cache import store_action, get_action
 from services.sticker_service import (
     generate_pack_name,
@@ -128,6 +129,7 @@ async def auto_create_overflow_pack(
     new_title = get_next_pack_title(old_pack["title"])
     new_pack_name = generate_pack_name(bot_username, user_id, new_title)
     pack_format = old_pack["sticker_format"]
+    pack_type = old_pack.get("sticker_type", "regular") or "regular"
     
     success, err = await create_new_sticker_pack(
         bot=bot,
@@ -136,12 +138,15 @@ async def auto_create_overflow_pack(
         title=new_title,
         sticker_format=pack_format,
         file_path=file_path,
-        emoji=chosen_emoji
+        emoji=chosen_emoji,
+        sticker_type=pack_type
     )
     if not success:
         return False, f"Ошибка авто-создания нового набора: {err}", None
         
-    new_pack_id = await db.create_pack(user_id, new_pack_name, new_title, pack_format)
+    new_pack_id = await db.create_pack(
+        user_id, new_pack_name, new_title, pack_format, sticker_type=pack_type
+    )
     await db.update_user_settings(user_id, active_pack_id=new_pack_id)
     new_pack = await db.get_pack(new_pack_id)
     return True, new_title, new_pack
@@ -160,7 +165,7 @@ async def process_and_add_to_pack(
     status_msg: Optional[Message],
     state: FSMContext,
     start_time: float = 0.0
-) -> Tuple[bool, str, Optional[str]]:
+) -> Tuple[bool, str, Optional[str], Optional[str], Optional[str]]:
     bot_info = await bot.get_me()
     bot_username = bot_info.username
     
@@ -171,9 +176,11 @@ async def process_and_add_to_pack(
     state_data = await state.get_data()
     pending_title = state_data.get("pending_pack_title")
     pending_format = state_data.get("pending_pack_format", "video")
+    pending_type = state_data.get("pending_pack_type", "regular")
     
     if pending_title:
         pack_format = pending_format
+        pack_type = pending_type
         pack_name = generate_pack_name(bot_username, user_id, pending_title)
         pack_title = pending_title
         is_new_pack = True
@@ -181,21 +188,27 @@ async def process_and_add_to_pack(
         active_pack = await db.get_active_pack(user_id)
         if not active_pack:
             pack_format = "video"
+            pack_type = "regular"
             pack_title = f"{first_name} Стикерпак #1"
             pack_name = generate_pack_name(bot_username, user_id, pack_title)
             is_new_pack = True
         else:
             pack_format = active_pack["sticker_format"]
+            pack_type = active_pack.get("sticker_type", "regular") or "regular"
             pack_name = active_pack["name"]
             pack_title = active_pack["title"]
             is_new_pack = False
+
+    is_emoji_pack = (pack_type == "custom_emoji")
+    target_size = 100 if is_emoji_pack else 512
+    item_label = "эмоут (100×100)" if is_emoji_pack else "стикер"
             
     if pack_format == "static" and media_kind == "video":
         return False, (
             "⚠️ Активный пак является только фото-паком (WebP).\n"
             "Видео, GIF и анимированный AVIF нельзя добавить в фото-пак.\n"
             "Создайте или активируйте **Единый пак (фото + видео)** через меню /packs!"
-        ), None
+        ), None, None, None
 
     loop = asyncio.get_running_loop()
     
@@ -203,7 +216,7 @@ async def process_and_add_to_pack(
         final_output_path = str(TEMP_DIR / f"stk_{unique_key}.webm")
         if media_kind == "image":
             if status_msg:
-                await status_msg.edit_text("🎨 Обрабатываю изображение и создаю стикер...")
+                await status_msg.edit_text(f"🎨 Обрабатываю изображение и создаю {item_label}...")
             await loop.run_in_executor(
                 None,
                 process_image,
@@ -212,7 +225,9 @@ async def process_and_add_to_pack(
                 shape,
                 rembg,
                 stroke,
-                "PNG"
+                "PNG",
+                target_size,
+                is_emoji_pack
             )
             await convert_image_to_webm_sticker(temp_img_out, final_output_path)
             if os.path.exists(temp_img_out):
@@ -221,17 +236,19 @@ async def process_and_add_to_pack(
         else:
             timecode_info = f" с {start_time}с" if start_time > 0 else ""
             if status_msg:
-                await status_msg.edit_text(f"🎬 Кодирую видеостикер{timecode_info} в WebM VP9...")
+                await status_msg.edit_text(f"🎬 Кодирую {item_label}{timecode_info} в WebM VP9...")
             await process_video(
                 input_path=raw_input_path,
                 output_path=final_output_path,
                 shape=shape,
-                start_time=start_time
+                start_time=start_time,
+                target_size=target_size,
+                exact_square=is_emoji_pack
             )
     else:
         final_output_path = str(TEMP_DIR / f"stk_{unique_key}.webp")
         if status_msg:
-            await status_msg.edit_text("🎨 Применяю форму и конвертирую в WebP...")
+            await status_msg.edit_text(f"🎨 Применяю форму и конвертирую {item_label} в WebP...")
         await loop.run_in_executor(
             None,
             process_image,
@@ -240,7 +257,9 @@ async def process_and_add_to_pack(
             shape,
             rembg,
             stroke,
-            "WEBP"
+            "WEBP",
+            target_size,
+            is_emoji_pack
         )
         
     try:
@@ -253,18 +272,22 @@ async def process_and_add_to_pack(
                 title=pack_title,
                 sticker_format=pack_format,
                 file_path=final_output_path,
-                emoji=chosen_emoji
+                emoji=chosen_emoji,
+                sticker_type=pack_type
             )
             if not success:
                 return False, f"Ошибка создания пака в Telegram: {err}", None, None, None
                 
-            pack_id = await db.create_pack(user_id, pack_name, pack_title, pack_format)
+            pack_id = await db.create_pack(
+                user_id, pack_name, pack_title, pack_format, sticker_type=pack_type
+            )
             await state.clear()
             pack_record = await db.get_pack(pack_id)
         else:
-            # Check if active pack has reached Telegram limit (120 stickers)
+            # Check if active pack has reached Telegram limit (200 for custom_emoji, 120 for regular)
+            max_limit = 200 if is_emoji_pack else 120
             count_now = await db.get_pack_stickers_count(active_pack["id"])
-            if count_now >= 120:
+            if count_now >= max_limit:
                 ok_new, new_title_res, new_pack_record = await auto_create_overflow_pack(
                     bot=bot,
                     user_id=user_id,
@@ -276,7 +299,7 @@ async def process_and_add_to_pack(
                 if not ok_new:
                     return False, new_title_res, None, None, None
                 pack_overflow_note = (
-                    f"📦 Предыдущий пак «{active_pack['title']}» заполнен (120/120 стикеров)!\n"
+                    f"📦 Предыдущий пак «{active_pack['title']}» заполнен ({max_limit}/{max_limit})!\n"
                     f"✨ Автоматически создан и активирован новый пак: **{new_title_res}**\n\n"
                 )
                 pack_record = new_pack_record
@@ -354,13 +377,17 @@ async def process_and_add_to_pack(
             effects.append(f"Старт: {start_time}с")
         effects_str = f" ({', '.join(effects)})" if effects else ""
         
+        success_title = "😀 **Эмоут (100×100) успешно добавлен!**" if is_emoji_pack else "🎉 **Стикер успешно добавлен!**"
+        count_label = "Эмоутов в наборе" if is_emoji_pack else "Стикеров в наборе"
+        link_label = "Открыть эмоут-пак в Telegram" if is_emoji_pack else "Открыть стикерпак в Telegram"
+
         msg_text = (
             f"{pack_overflow_note}"
-            f"🎉 **Стикер успешно добавлен!**\n\n"
+            f"{success_title}\n\n"
             f"📦 Пак: **{pack_title}**\n"
-            f"🔢 Стикеров в наборе: **{count}**\n"
+            f"🔢 {count_label}: **{count}**\n"
             f"🎭 Эмодзи: {chosen_emoji}{effects_str}\n\n"
-            f"👉 [Открыть стикерпак в Telegram]({pack_url})"
+            f"👉 [{link_label}]({pack_url})"
         )
         return True, msg_text, new_sticker_id, new_unique_id, pack_name
         
@@ -748,6 +775,10 @@ async def handle_document(message: Message, bot: Bot, state: FSMContext):
     file_name = (doc.file_name or "").lower()
     ext = os.path.splitext(file_name)[1].lower()
     
+    is_zip = (
+        ext == ".zip"
+        or mime in ("application/zip", "application/x-zip-compressed", "multipart/x-zip")
+    )
     is_image = (
         mime.startswith("image/")
         or ext in SUPPORTED_IMAGE_EXTENSIONS
@@ -759,6 +790,10 @@ async def handle_document(message: Message, bot: Bot, state: FSMContext):
         or mime == "image/gif"
         or ext == ".gif"
     )
+
+    if is_zip:
+        await process_zip_batch(message, bot, doc, state)
+        return
     
     if is_image and not (mime == "image/gif" or ext == ".gif"):
         chosen_ext = ext if ext in SUPPORTED_IMAGE_EXTENSIONS else ".png"
@@ -800,9 +835,108 @@ async def handle_document(message: Message, bot: Bot, state: FSMContext):
         )
     else:
         await message.answer(
-            "⚠️ Формат файла не распознан как изображение или видео.\n"
-            "Поддерживаются: AVIF, JPG, PNG, WEBP, HEIC, GIF, MP4, MOV, WEBM."
+            "⚠️ Формат файла не распознан как изображение, видео или ZIP-архив.\n"
+            "Поддерживаются: AVIF, JPG, PNG, WEBP, HEIC, GIF, MP4, MOV, WEBM, ZIP."
         )
+
+
+async def process_zip_batch(message: Message, bot: Bot, doc: Any, state: FSMContext):
+    """Extracts media from a .zip archive and batch-adds them to the active pack."""
+    import shutil
+    user_id = message.from_user.id
+    first_name = message.from_user.first_name or "User"
+
+    if (doc.file_size or 0) > MAX_FILE_SIZE_BYTES:
+        await message.answer(
+            f"⚠️ ZIP-архив слишком большой ({round((doc.file_size or 0) / (1024 * 1024), 1)} МБ).\n"
+            "Telegram Bot API позволяет загружать файлы до 20 МБ."
+        )
+        return
+
+    status_msg = await message.answer("📦 **Скачиваю и распаковываю ZIP-архив...**", parse_mode="Markdown")
+    uid = f"{user_id}_{uuid.uuid4().hex[:8]}"
+    zip_path = str(TEMP_DIR / f"batch_{uid}.zip")
+    extract_dir = str(TEMP_DIR / f"extract_{uid}")
+
+    try:
+        await bot.download(file=doc.file_id, destination=zip_path)
+        items = extract_media_from_zip(zip_path, extract_dir, max_files=50)
+        if not items:
+            await status_msg.edit_text("⚠️ В архиве не найдено поддерживаемых изображений или GIF/видео.")
+            return
+
+        user_settings = await db.get_or_create_user(user_id)
+        shape = user_settings.get("default_shape", "fit")
+        stroke = bool(user_settings.get("add_stroke", 0))
+        rembg = bool(user_settings.get("auto_rembg", 0))
+        default_emoji = user_settings.get("default_emoji", "⭐")
+
+        total = len(items)
+        added_count = 0
+        failed_count = 0
+        last_pack_name = None
+        last_error = ""
+
+        for idx, (file_path, media_kind, orig_name) in enumerate(items, start=1):
+            if idx == 1 or idx % 5 == 0 or idx == total:
+                try:
+                    await status_msg.edit_text(
+                        f"📦 **Обработка архива:** {idx}/{total} (`{orig_name}`)",
+                        parse_mode="Markdown"
+                    )
+                except Exception:
+                    pass
+
+            if media_kind == "image" and check_is_animated_media(file_path):
+                media_kind = "video"
+
+            item_emoji = detect_relevant_emoji(
+                image_path=file_path,
+                caption="",
+                filename=orig_name,
+                default_fallback=default_emoji
+            )
+            ok, res_text, _, _, p_name = await process_and_add_to_pack(
+                bot=bot,
+                user_id=user_id,
+                first_name=first_name,
+                raw_input_path=file_path,
+                media_kind=media_kind,
+                chosen_emoji=item_emoji,
+                shape=shape,
+                rembg=rembg,
+                stroke=stroke,
+                status_msg=None,
+                state=state
+            )
+            if ok:
+                added_count += 1
+                last_pack_name = p_name
+            else:
+                failed_count += 1
+                last_error = res_text
+
+        pack_url = f"https://t.me/addstickers/{last_pack_name}" if last_pack_name else ""
+        summary = (
+            f"📦 **Пакетный импорт из ZIP завершён!**\n\n"
+            f"✅ Добавлено в пак: **{added_count}** из **{total}**\n"
+        )
+        if failed_count > 0:
+            summary += f"⚠️ Пропущено/ошибок: **{failed_count}** ({last_error})\n"
+        if pack_url:
+            summary += f"\n👉 [Открыть пак в Telegram]({pack_url})"
+
+        await status_msg.edit_text(summary, parse_mode="Markdown", disable_web_page_preview=False)
+    except Exception as e:
+        await status_msg.edit_text(f"❌ Ошибка при распаковке ZIP: {e}")
+    finally:
+        if os.path.exists(zip_path):
+            try:
+                os.remove(zip_path)
+            except Exception:
+                pass
+        if os.path.exists(extract_dir):
+            shutil.rmtree(extract_dir, ignore_errors=True)
 
 
 @router.message(F.sticker)
@@ -1009,6 +1143,8 @@ async def cb_action_dispatcher(call: CallbackQuery, bot: Bot, state: FSMContext)
         emoji = old_sticker.emoji if old_sticker else "⭐"
         canonical_old_id = old_sticker.file_id if old_sticker else stk_id
         is_video_set = any(s.is_video for s in set_details.stickers) if (set_details and set_details.stickers) else True
+        restyle_is_emoji = (getattr(set_details, "sticker_type", "regular") == "custom_emoji")
+        restyle_target_size = 100 if restyle_is_emoji else 512
 
         unique_id = f"{call.from_user.id}_{uuid.uuid4().hex[:8]}"
         raw_path = None
@@ -1052,7 +1188,9 @@ async def cb_action_dispatcher(call: CallbackQuery, bot: Bot, state: FSMContext)
                 final_file = await process_video(
                     input_path=raw_path,
                     output_path=out_webm,
-                    shape=shape
+                    shape=shape,
+                    target_size=restyle_target_size,
+                    exact_square=restyle_is_emoji
                 )
                 stk_format = "video"
             else:
@@ -1081,12 +1219,17 @@ async def cb_action_dispatcher(call: CallbackQuery, bot: Bot, state: FSMContext)
                 stroke = bool(user_settings.get("add_stroke", 0))
                 rembg = bool(user_settings.get("auto_rembg", 0))
 
-                await process_image(
-                    input_path=dec_png,
-                    output_path=proc_png,
-                    shape=shape,
-                    remove_bg=rembg,
-                    add_border=stroke
+                await asyncio.get_running_loop().run_in_executor(
+                    None,
+                    process_image,
+                    dec_png,
+                    proc_png,
+                    shape,
+                    rembg,
+                    stroke,
+                    "WEBP" if not is_video_set else "PNG",
+                    restyle_target_size,
+                    restyle_is_emoji
                 )
 
                 if is_video_set:

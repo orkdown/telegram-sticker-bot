@@ -39,9 +39,10 @@ async def create_new_sticker_pack(
     title: str,
     sticker_format: str, # "static" or "video"
     file_path: str,
-    emoji: str = "⭐"
+    emoji: str = "⭐",
+    sticker_type: str = "regular" # "regular" or "custom_emoji"
 ) -> Tuple[bool, Optional[str]]:
-    """Creates a new sticker set with the first sticker."""
+    """Creates a new sticker set (or custom emoji set) with the first sticker."""
     try:
         input_sticker = InputSticker(
             sticker=FSInputFile(file_path),
@@ -53,7 +54,8 @@ async def create_new_sticker_pack(
             name=pack_name,
             title=title,
             stickers=[input_sticker],
-            sticker_format=sticker_format
+            sticker_format=sticker_format,
+            sticker_type=sticker_type
         )
         return True, None
     except TelegramBadRequest as e:

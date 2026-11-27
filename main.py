@@ -22,6 +22,7 @@ async def set_commands(bot: Bot):
         BotCommand(command="start", description="Главное меню и статус"),
         BotCommand(command="packs", description="Управление стикерпаками"),
         BotCommand(command="newpack", description="Создать новый стикерпак"),
+        BotCommand(command="newemoji", description="Создать новый эмоут-пак (100x100)"),
         BotCommand(command="converter", description="Конвертер MP4 ⇄ GIF"),
         BotCommand(command="settings", description="Настройки формы и эффектов"),
         BotCommand(command="help", description="Инструкция и возможности"),

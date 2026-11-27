@@ -86,16 +86,22 @@ async def process_video(
     input_path: str,
     output_path: str,
     shape: str = "fit",        # "fit", "square", "circle", "rounded"
-    start_time: float = 0.0    # Timecode offset in seconds (e.g. from caption "0:05" -> 5.0)
+    start_time: float = 0.0,   # Timecode offset in seconds (e.g. from caption "0:05" -> 5.0)
+    target_size: int = 512,    # 512 for regular stickers, 100 for custom_emoji
+    exact_square: bool = False # True for custom_emoji (strictly 100x100)
 ) -> str:
     """
-    Converts any video or GIF into Telegram-compatible WebM (VP9) video sticker:
+    Converts any video or GIF into Telegram-compatible WebM (VP9) video sticker or custom emoji:
     - Duration <= 3.0 seconds (starts at start_time)
-    - Longest side = 512px, other side <= 512px (even numbers)
+    - Regular: Longest side = 512px, other side <= 512px (even numbers)
+    - Custom Emoji: Strictly 100x100px
     - Codec: libvpx-vp9, no audio
     - Max size: <= 256 KB
     - Frame rate: <= 30 fps
     """
+    if target_size == 100:
+        exact_square = True
+
     temp_dir = Path(output_path).parent
     mask_png = temp_dir / f"mask_{Path(output_path).stem}.png"
     
@@ -105,18 +111,27 @@ async def process_video(
     
     if shape in ("square", "circle"):
         vf_filters.append("crop='min(iw,ih)':'min(iw,ih)'")
-        vf_filters.append("scale=512:512:flags=lanczos")
-        target_w, target_h = 512, 512
-    else: # "fit" or "rounded"
+        vf_filters.append(f"scale={target_size}:{target_size}:flags=lanczos")
+        target_w, target_h = target_size, target_size
+    elif exact_square:
         vf_filters.append(
-            "scale=w='if(gte(iw,ih),512,-2)':h='if(gte(iw,ih),-2,512)':flags=lanczos"
+            f"scale={target_size}:{target_size}:force_original_aspect_ratio=decrease:flags=lanczos"
+        )
+        vf_filters.append("format=yuva420p")
+        vf_filters.append(
+            f"pad={target_size}:{target_size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
+        )
+        target_w, target_h = target_size, target_size
+    else: # "fit" or "rounded" for regular 512px sticker
+        vf_filters.append(
+            f"scale=w='if(gte(iw,ih),{target_size},-2)':h='if(gte(iw,ih),-2,{target_size})':flags=lanczos"
         )
         if orig_w >= orig_h:
-            target_w = 512
-            target_h = max(2, int(round((orig_h * 512 / orig_w) / 2) * 2))
+            target_w = target_size
+            target_h = max(2, int(round((orig_h * target_size / orig_w) / 2) * 2))
         else:
-            target_h = 512
-            target_w = max(2, int(round((orig_w * 512 / orig_h) / 2) * 2))
+            target_h = target_size
+            target_w = max(2, int(round((orig_w * target_size / orig_h) / 2) * 2))
             
     vf_filters.append("fps=30")
     
@@ -152,6 +167,8 @@ async def process_video(
                 "-y", output_path
             ]
         else:
+            pix_fmt = "yuva420p" if exact_square else "yuv420p"
+            extra_vp9 = ["-auto-alt-ref", "0"] if exact_square else []
             cmd = [
                 "ffmpeg", "-y",
                 *ss_args,
@@ -160,7 +177,8 @@ async def process_video(
                 "-t", "3.0",
                 "-an",
                 "-c:v", "libvpx-vp9",
-                "-pix_fmt", "yuv420p",
+                "-pix_fmt", pix_fmt,
+                *extra_vp9,
                 "-b:v", f"{bitrate_k}k",
                 "-crf", str(crf),
                 "-quality", "good",

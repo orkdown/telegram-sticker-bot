@@ -109,15 +109,27 @@ def crop_center_square(image: Image.Image) -> Image.Image:
     return image.crop((left, top, right, bottom))
 
 
-def apply_circle_mask(image: Image.Image) -> Image.Image:
-    """Crops image to square, resizes to 512x512, and applies a smooth circular mask."""
-    sq = crop_center_square(image).resize((512, 512), Image.Resampling.LANCZOS).convert("RGBA")
+def pad_to_square_canvas(image: Image.Image, size: int = 100) -> Image.Image:
+    """Centers image onto a transparent square RGBA canvas of exact size x size."""
+    img = resize_to_telegram_box(image, size).convert("RGBA")
+    if img.size == (size, size):
+        return img
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    offset_x = (size - img.width) // 2
+    offset_y = (size - img.height) // 2
+    canvas.paste(img, (offset_x, offset_y), img)
+    return canvas
+
+
+def apply_circle_mask(image: Image.Image, target_size: int = 512) -> Image.Image:
+    """Crops image to square, resizes to target_size, and applies a smooth circular mask."""
+    sq = crop_center_square(image).resize((target_size, target_size), Image.Resampling.LANCZOS).convert("RGBA")
     
-    mask_size = (512 * 4, 512 * 4)
+    mask_size = (target_size * 4, target_size * 4)
     mask = Image.new("L", mask_size, 0)
     draw = ImageDraw.Draw(mask)
     draw.ellipse((0, 0, mask_size[0], mask_size[1]), fill=255)
-    mask = mask.resize((512, 512), Image.Resampling.LANCZOS)
+    mask = mask.resize((target_size, target_size), Image.Resampling.LANCZOS)
     
     alpha = sq.split()[-1]
     combined_alpha = ImageMath_multiply(alpha, mask)
@@ -125,14 +137,15 @@ def apply_circle_mask(image: Image.Image) -> Image.Image:
     return sq
 
 
-def apply_rounded_mask(image: Image.Image, radius: int = 64) -> Image.Image:
+def apply_rounded_mask(image: Image.Image, radius: int = 64, target_size: int = 512) -> Image.Image:
     """Applies rounded corners with antialiasing."""
-    image = resize_to_telegram_box(image, 512).convert("RGBA")
+    image = resize_to_telegram_box(image, target_size).convert("RGBA")
     w, h = image.size
     
     scale = 4
     mask_size = (w * scale, h * scale)
-    r = min(radius * scale, min(mask_size) // 2)
+    scaled_radius = max(4, int(round(radius * target_size / 512)))
+    r = min(scaled_radius * scale, min(mask_size) // 2)
     
     mask = Image.new("L", mask_size, 0)
     draw = ImageDraw.Draw(mask)
@@ -145,11 +158,11 @@ def apply_rounded_mask(image: Image.Image, radius: int = 64) -> Image.Image:
     return image
 
 
-def apply_heart_mask(image: Image.Image) -> Image.Image:
-    """Crops image to square, resizes to 512x512, and applies a heart mask."""
-    sq = crop_center_square(image).resize((512, 512), Image.Resampling.LANCZOS).convert("RGBA")
+def apply_heart_mask(image: Image.Image, target_size: int = 512) -> Image.Image:
+    """Crops image to square, resizes to target_size, and applies a heart mask."""
+    sq = crop_center_square(image).resize((target_size, target_size), Image.Resampling.LANCZOS).convert("RGBA")
     scale = 4
-    w, h = 512 * scale, 512 * scale
+    w, h = target_size * scale, target_size * scale
     mask = Image.new("L", (w, h), 0)
     draw = ImageDraw.Draw(mask)
     
@@ -163,7 +176,7 @@ def apply_heart_mask(image: Image.Image) -> Image.Image:
     draw.polygon([(int(w * 0.04), int(h * 0.40)), (int(w * 0.96), int(h * 0.40)), (int(w * 0.5), int(h * 0.92))], fill=255)
     draw.polygon([(int(w * 0.27), int(h * 0.35)), (int(w * 0.73), int(h * 0.35)), (int(w * 0.5), int(h * 0.55))], fill=255)
     
-    mask = mask.resize((512, 512), Image.Resampling.LANCZOS)
+    mask = mask.resize((target_size, target_size), Image.Resampling.LANCZOS)
     alpha = sq.split()[-1]
     combined_alpha = ImageMath_multiply(alpha, mask)
     sq.putalpha(combined_alpha)
@@ -179,24 +192,35 @@ def ImageMath_multiply(img1: Image.Image, img2: Image.Image) -> Image.Image:
     ), "black", "white").convert("L")
 
 
-def add_sticker_border_and_shadow(image: Image.Image, stroke_width: int = 20, shadow_blur: int = 8) -> Image.Image:
+def add_sticker_border_and_shadow(
+    image: Image.Image,
+    target_size: int = 512,
+    stroke_width: Optional[int] = None,
+    shadow_blur: Optional[int] = None
+) -> Image.Image:
     """
     Adds a classic bold white sticker border and crisp drop shadow around non-transparent pixels.
     If the image is fully opaque (rectangular photo), applies a clean rounded card outline.
     """
     img = image.convert("RGBA")
+    scale_factor = target_size / 512.0
+    if stroke_width is None:
+        stroke_width = max(3, int(round(20 * scale_factor)))
+    if shadow_blur is None:
+        shadow_blur = max(2, int(round(8 * scale_factor)))
     
     # Check if image has transparency or is a solid opaque rectangle
     alpha_extrema = img.split()[-1].getextrema()
     if alpha_extrema[0] == 255:  # Fully opaque everywhere
         w, h = img.size
+        card_r = max(6, int(round(28 * scale_factor)))
         mask = Image.new("L", (w * 4, h * 4), 0)
         draw = ImageDraw.Draw(mask)
-        draw.rounded_rectangle((0, 0, w * 4, h * 4), radius=28 * 4, fill=255)
+        draw.rounded_rectangle((0, 0, w * 4, h * 4), radius=card_r * 4, fill=255)
         mask = mask.resize((w, h), Image.Resampling.LANCZOS)
         img.putalpha(mask)
     
-    pad = stroke_width + shadow_blur * 2 + 10
+    pad = stroke_width + shadow_blur * 2 + max(4, int(round(10 * scale_factor)))
     padded_w = img.width + pad * 2
     padded_h = img.height + pad * 2
     
@@ -212,8 +236,9 @@ def add_sticker_border_and_shadow(image: Image.Image, stroke_width: int = 20, sh
     canvas = Image.new("RGBA", (padded_w, padded_h), (0, 0, 0, 0))
     
     # 1. Dark drop shadow offset slightly down (opacity 130 ~ 51%)
+    shadow_offset_y = max(1, int(round(4 * scale_factor)))
     shadow_layer = Image.new("RGBA", (padded_w, padded_h), (0, 0, 0, 130))
-    canvas.paste(shadow_layer, (0, 4), shadow_mask)
+    canvas.paste(shadow_layer, (0, shadow_offset_y), shadow_mask)
     
     # 2. Pure crisp solid white border (#FFFFFF)
     stroke_layer = Image.new("RGBA", (padded_w, padded_h), (255, 255, 255, 255))
@@ -226,7 +251,7 @@ def add_sticker_border_and_shadow(image: Image.Image, stroke_width: int = 20, sh
     if bbox:
         canvas = canvas.crop(bbox)
     
-    return resize_to_telegram_box(canvas, 512)
+    return resize_to_telegram_box(canvas, target_size)
 
 
 def process_image(
@@ -235,11 +260,16 @@ def process_image(
     shape: str = "fit",           # "fit", "square", "circle", "rounded", "heart"
     do_rembg: bool = False,
     add_stroke: bool = False,
-    output_format: str = "WEBP"   # "WEBP" or "PNG"
+    output_format: str = "WEBP",  # "WEBP" or "PNG"
+    target_size: int = 512,       # 512 for regular stickers, 100 for custom_emoji
+    exact_square: bool = False    # True for custom_emoji (strictly 100x100)
 ) -> str:
     """
-    Full pipeline to turn any image (JPG, PNG, WEBP, AVIF, HEIC, etc.) into a Telegram sticker.
+    Full pipeline to turn any image (JPG, PNG, WEBP, AVIF, HEIC, etc.) into a Telegram sticker or custom emoji.
     """
+    if target_size == 100:
+        exact_square = True
+
     with safe_open_image(input_path) as raw_img:
         img = ImageOps.exif_transpose(raw_img)
         img = img.convert("RGBA")
@@ -250,30 +280,35 @@ def process_image(
         
         # 2. Apply shape
         if shape == "circle":
-            img = apply_circle_mask(img)
+            img = apply_circle_mask(img, target_size=target_size)
         elif shape == "rounded":
-            img = apply_rounded_mask(img)
+            img = apply_rounded_mask(img, target_size=target_size)
         elif shape == "square":
-            img = crop_center_square(img).resize((512, 512), Image.Resampling.LANCZOS)
+            img = crop_center_square(img).resize((target_size, target_size), Image.Resampling.LANCZOS)
         elif shape == "heart":
-            img = apply_heart_mask(img)
+            img = apply_heart_mask(img, target_size=target_size)
         else: # "fit" (default)
-            img = resize_to_telegram_box(img, 512)
+            img = resize_to_telegram_box(img, target_size)
         
         # 3. Add stroke & shadow if requested
         if add_stroke:
-            img = add_sticker_border_and_shadow(img)
+            img = add_sticker_border_and_shadow(img, target_size=target_size)
         else:
-            img = resize_to_telegram_box(img, 512)
-        
-        # Ensure dimensions are even (needed for WebM conversion if used)
-        w, h = img.size
-        even_w = int(round(w / 2) * 2)
-        even_h = int(round(h / 2) * 2)
-        if (even_w, even_h) != (w, h):
-            img = img.resize((even_w, even_h), Image.Resampling.LANCZOS)
+            img = resize_to_telegram_box(img, target_size)
+
+        # 3b. Enforce strict square canvas for custom_emoji (100x100)
+        if exact_square:
+            img = pad_to_square_canvas(img, target_size)
+        else:
+            # Ensure dimensions are even (needed for WebM conversion if used)
+            w, h = img.size
+            even_w = int(round(w / 2) * 2)
+            even_h = int(round(h / 2) * 2)
+            if (even_w, even_h) != (w, h):
+                img = img.resize((even_w, even_h), Image.Resampling.LANCZOS)
             
         # 4. Save
+        max_bytes = 256 * 1024 if target_size <= 100 else 512 * 1024
         if output_format.upper() == "PNG":
             img.save(output_path, format="PNG", optimize=True)
         else:
@@ -282,7 +317,7 @@ def process_image(
             while quality >= 30:
                 buffer = io.BytesIO()
                 img.save(buffer, format="WEBP", quality=quality, method=6)
-                if buffer.tell() <= 512 * 1024:
+                if buffer.tell() <= max_bytes:
                     with open(output_path, "wb") as f:
                         f.write(buffer.getvalue())
                     break

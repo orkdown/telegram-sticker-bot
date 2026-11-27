@@ -23,6 +23,12 @@ from services.sticker_service import (
 
 router = Router()
 
+
+def format_pack_type_label(pack: Dict[str, Any]) -> str:
+    if pack.get("sticker_type") == "custom_emoji":
+        return "😀 Эмоут-пак (100×100, фото + видео)"
+    return "🌟 Универсальный стикерпак (512×512, фото + видео)" if pack.get("sticker_format") == "video" else "🖼 Фото-стикерпак (512×512, WebP)"
+
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext):
     await state.clear()
@@ -84,13 +90,13 @@ async def cb_view_pack(call: CallbackQuery):
     is_active = user.get("active_pack_id") == pack_id
     count = await db.get_pack_stickers_count(pack_id)
     
-    fmt_icon = "🌟 Универсальный (фото + видео)" if pack["sticker_format"] == "video" else "🖼 Только фото (WebP)"
+    fmt_icon = format_pack_type_label(pack)
     status_str = "✅ **(Активен)**" if is_active else "Не активен"
     
     text = (
-        f"📦 **Стикерпак:** {pack['title']}\n"
+        f"📦 **Пак:** {pack['title']}\n"
         f"• Тип: {fmt_icon}\n"
-        f"• Количество стикеров: {count}\n"
+        f"• Элементов в базе: {count}\n"
         f"• Статус: {status_str}\n"
         f"• Ссылка: `https://t.me/addstickers/{pack['name']}`"
     )
@@ -115,11 +121,11 @@ async def cb_activate_pack(call: CallbackQuery):
     await call.answer(f"Пак '{pack['title']}' теперь активен!")
     
     count = await db.get_pack_stickers_count(pack_id)
-    fmt_icon = "🌟 Универсальный (фото + видео)" if pack["sticker_format"] == "video" else "🖼 Только фото (WebP)"
+    fmt_icon = format_pack_type_label(pack)
     text = (
-        f"📦 **Стикерпак:** {pack['title']}\n"
+        f"📦 **Пак:** {pack['title']}\n"
         f"• Тип: {fmt_icon}\n"
-        f"• Количество стикеров: {count}\n"
+        f"• Элементов в базе: {count}\n"
         f"• Статус: ✅ **(Активен)**\n"
         f"• Ссылка: `https://t.me/addstickers/{pack['name']}`"
     )
@@ -219,11 +225,33 @@ async def cb_delete_pack_confirmed(call: CallbackQuery, bot: Bot):
 async def cmd_new_pack(message: Message, state: FSMContext):
     # Default to unified (video format which accepts both photo & video)
     await state.set_state(PackStates.waiting_for_pack_title)
-    await state.update_data(new_pack_format="video")
+    await state.update_data(new_pack_format="video", new_pack_type="regular")
     await message.answer(
         "✏️ Введите название для нового единого стикерпака (например: *Мои стикеры*):",
         parse_mode="Markdown"
     )
+
+
+@router.message(Command("newemoji"))
+async def cmd_new_emoji(message: Message, state: FSMContext):
+    await state.set_state(PackStates.waiting_for_pack_title)
+    await state.update_data(new_pack_format="video", new_pack_type="custom_emoji")
+    await message.answer(
+        "😀 Введите название для нового **эмоут-пака (100×100)** (например: *Мои эмоуты*):",
+        parse_mode="Markdown"
+    )
+
+
+@router.callback_query(F.data.startswith("pack:new_emoji:"))
+async def cb_start_new_emoji_pack(call: CallbackQuery, state: FSMContext):
+    fmt = call.data.split(":")[2]
+    await state.set_state(PackStates.waiting_for_pack_title)
+    await state.update_data(new_pack_format=fmt, new_pack_type="custom_emoji")
+    await call.message.answer(
+        "😀 Введите название для нового **эмоут-пака (100×100)** (например: *Twitch Эмоуты*):",
+        parse_mode="Markdown"
+    )
+    await call.answer()
 
 
 @router.callback_query(F.data.startswith("pack:new:"))
@@ -232,7 +260,7 @@ async def cb_start_new_pack(call: CallbackQuery, state: FSMContext):
     fmt_title = "единого пака (фото + видео)" if fmt == "video" else "пака только для фото (WebP)"
     
     await state.set_state(PackStates.waiting_for_pack_title)
-    await state.update_data(new_pack_format=fmt)
+    await state.update_data(new_pack_format=fmt, new_pack_type="regular")
     
     await call.message.answer(
         f"✏️ Введите название для нового {fmt_title} (например: *Мои стикеры*):",
@@ -250,11 +278,25 @@ async def process_new_pack_creation(message: Message, state: FSMContext):
         
     data = await state.get_data()
     fmt = data.get("new_pack_format", "video")
+    pack_type = data.get("new_pack_type", "regular")
     
     # Transition to waiting_for_first_media so media handlers can process it cleanly!
     await state.set_state(PackStates.waiting_for_first_media)
-    await state.update_data(pending_pack_title=title, pending_pack_format=fmt)
+    await state.update_data(
+        pending_pack_title=title,
+        pending_pack_format=fmt,
+        pending_pack_type=pack_type
+    )
     
+    if pack_type == "custom_emoji":
+        await message.answer(
+            f"😀 Название эмоут-пака «**{title}**» принято!\n\n"
+            "По правилам Telegram, при создании эмоут-пака в него нужно сразу загрузить первый эмоут (100×100).\n\n"
+            "👉 **Отправьте мне картинку, GIF, видео или .ZIP архив с эмоутами прямо сейчас!**",
+            parse_mode="Markdown"
+        )
+        return
+
     fmt_desc = "любое фото, видео, GIF или стикер" if fmt == "video" else "любое фото, картинку или AVIF"
     await message.answer(
         f"🎉 Название «**{title}**» принято!\n\n"
@@ -273,18 +315,18 @@ async def cb_pack_add_stickers(call: CallbackQuery):
         return
         
     await db.update_user_settings(call.from_user.id, active_pack_id=pack_id)
-    fmt_icon = "🌟 Универсальный (фото + видео)" if pack["sticker_format"] == "video" else "🖼 Только фото (WebP)"
+    fmt_icon = format_pack_type_label(pack)
     
     text = (
         f"📥 **Пак «{pack['title']}» выбран для добавления!**\n\n"
         f"• Тип: {fmt_icon}\n"
         f"• Статус: ✅ **Активен**\n\n"
-        "Теперь любые материалы, которые вы отправляете боту, будут добавляться в этот стикерпак:\n"
+        "Теперь любые материалы, которые вы отправляете боту, будут добавляться в этот пак:\n"
         "• 📸 Фотографии и картинки (AVIF, JPG, PNG, WEBP, HEIC)\n"
         "• 📹 Видео (MP4, MOV, WEBM) и GIF-анимации\n"
-        "• 📦 Альбомы (до 10 фото/видео разом)\n"
+        "• 📦 Альбомы (до 10 файлов разом) и **`.zip` архивы с эмоутами/картинками**\n"
         "• 🎭 Другие стикеры (для копирования в ваш пак)\n\n"
-        "👉 **Отправьте файл или альбом прямо сейчас!**"
+        "👉 **Отправьте файл, архив или альбом прямо сейчас!**"
     )
     await call.message.edit_text(
         text,
@@ -442,10 +484,17 @@ async def import_pack_by_name(message: Message, pack_name: str, state: FSMContex
         
     is_video = any(s.is_video for s in set_details.stickers) if set_details.stickers else True
     fmt = "video" if is_video else "static"
+    sticker_type = getattr(set_details, "sticker_type", "regular") or "regular"
     
     pack = await db.get_pack_by_name(pack_name)
     if not pack:
-        pack_id = await db.create_pack(message.from_user.id, pack_name, set_details.title, fmt)
+        pack_id = await db.create_pack(
+            message.from_user.id,
+            pack_name,
+            set_details.title,
+            fmt,
+            sticker_type=sticker_type
+        )
         pack = await db.get_pack(pack_id)
     else:
         pack_id = pack["id"]

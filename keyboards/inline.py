@@ -2,6 +2,14 @@ from typing import List, Dict, Any, Optional
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from services.action_cache import store_action
 
+def get_pack_icon(pack: Optional[Dict[str, Any]]) -> str:
+    if not pack:
+        return "🖼"
+    if pack.get("sticker_type") == "custom_emoji":
+        return "😀"
+    return "🌟" if pack.get("sticker_format") == "video" else "🖼"
+
+
 def get_main_menu_keyboard(user_settings: Dict[str, Any], active_pack: Optional[Dict[str, Any]] = None) -> InlineKeyboardMarkup:
     shape = user_settings.get("default_shape", "fit")
     stroke = user_settings.get("add_stroke", 0)
@@ -20,7 +28,7 @@ def get_main_menu_keyboard(user_settings: Dict[str, Any], active_pack: Optional[
     rembg_label = "✅ Удаление фона (AI): ВКЛ" if rembg else "❌ Удаление фона (AI): ВЫКЛ"
     
     pack_title = active_pack["title"] if active_pack else "Не выбран"
-    pack_icon = "🌟" if active_pack and active_pack.get("sticker_format") == "video" else "🖼"
+    pack_icon = get_pack_icon(active_pack)
     
     buttons = [
         [
@@ -52,13 +60,17 @@ def get_packs_keyboard(packs: List[Dict[str, Any]], active_pack_id: Optional[int
     for pack in packs:
         is_active = pack["id"] == active_pack_id
         prefix = "✅ " if is_active else "• "
-        icon = "🌟" if pack["sticker_format"] == "video" else "🖼"
-        text = f"{prefix}{icon} {pack['title']}"
+        icon = get_pack_icon(pack)
+        type_tag = " [100x100]" if pack.get("sticker_type") == "custom_emoji" else ""
+        text = f"{prefix}{icon} {pack['title']}{type_tag}"
         buttons.append([InlineKeyboardButton(text=text, callback_data=f"pack:view:{pack['id']}")])
         
     buttons.append([
-        InlineKeyboardButton(text="➕ Единый пак (фото + видео)", callback_data="pack:new:video"),
+        InlineKeyboardButton(text="➕ Стикерпак (фото+видео)", callback_data="pack:new:video"),
         InlineKeyboardButton(text="➕ Фото-пак (WebP)", callback_data="pack:new:static")
+    ])
+    buttons.append([
+        InlineKeyboardButton(text="😀 Создать эмоут-пак (100x100)", callback_data="pack:new_emoji:video")
     ])
     buttons.append([
         InlineKeyboardButton(text="📥 Подключить существующий пак", callback_data="pack:import")
@@ -72,15 +84,18 @@ def get_packs_keyboard(packs: List[Dict[str, Any]], active_pack_id: Optional[int
 
 def get_pack_details_keyboard(pack: Dict[str, Any], is_active: bool) -> InlineKeyboardMarkup:
     buttons = []
+    is_emoji_pack = pack.get("sticker_type") == "custom_emoji"
+    item_word = "эмоуты" if is_emoji_pack else "стикеры"
+    items_cap = "Эмоуты" if is_emoji_pack else "Стикеры"
     
-    # 1. Primary action: Add stickers to this pack
+    # 1. Primary action: Add stickers/emotes to this pack
     buttons.append([
-        InlineKeyboardButton(text="➕ Добавить стикеры в этот пак", callback_data=f"pack:add_stickers:{pack['id']}")
+        InlineKeyboardButton(text=f"➕ Добавить {item_word} в этот пак", callback_data=f"pack:add_stickers:{pack['id']}")
     ])
     
-    # 2. View/Edit individual stickers
+    # 2. View/Edit individual items
     buttons.append([
-        InlineKeyboardButton(text="📋 Стикеры пака (просмотр и ред.)", callback_data=f"pack:browse:{pack['id']}:0")
+        InlineKeyboardButton(text=f"📋 {items_cap} пака (просмотр и ред.)", callback_data=f"pack:browse:{pack['id']}:0")
     ])
     
     # 3. Activation button (if not already active)

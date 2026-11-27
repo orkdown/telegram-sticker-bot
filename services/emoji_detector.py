@@ -86,7 +86,8 @@ def detect_emoji_from_text(text: str) -> Optional[str]:
     if not text:
         return None
         
-    lowered = text.lower()
+    # Normalize filename separators (_, -, .) to spaces so \b matches cleanly
+    lowered = re.sub(r"[_\-.]+", " ", text.lower())
     for pattern, emoji in KEYWORD_EMOJI_MAP:
         if re.search(pattern, lowered, re.IGNORECASE):
             return emoji

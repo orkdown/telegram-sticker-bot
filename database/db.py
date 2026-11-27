@@ -21,9 +21,15 @@ async def init_db():
                 name TEXT UNIQUE NOT NULL,
                 title TEXT NOT NULL,
                 sticker_format TEXT NOT NULL,
+                sticker_type TEXT DEFAULT 'regular',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # Safe migration for existing databases without sticker_type column
+        async with db.execute("PRAGMA table_info(packs)") as cursor:
+            cols = [row[1] for row in await cursor.fetchall()]
+        if "sticker_type" not in cols:
+            await db.execute("ALTER TABLE packs ADD COLUMN sticker_type TEXT DEFAULT 'regular'")
         await db.execute("""
             CREATE TABLE IF NOT EXISTS stickers (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,17 +71,24 @@ async def update_user_settings(user_id: int, **kwargs):
         await db.execute(f"UPDATE users SET {set_clause} WHERE user_id = ?", values)
         await db.commit()
 
-async def get_user_packs(user_id: int, sticker_format: Optional[str] = None) -> List[Dict[str, Any]]:
+async def get_user_packs(
+    user_id: int,
+    sticker_format: Optional[str] = None,
+    sticker_type: Optional[str] = None
+) -> List[Dict[str, Any]]:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         db.row_factory = aiosqlite.Row
+        clauses = ["user_id = ?"]
+        params: List[Any] = [user_id]
         if sticker_format:
-            query = "SELECT * FROM packs WHERE user_id = ? AND sticker_format = ? ORDER BY id DESC"
-            params = (user_id, sticker_format)
-        else:
-            query = "SELECT * FROM packs WHERE user_id = ? ORDER BY id DESC"
-            params = (user_id,)
+            clauses.append("sticker_format = ?")
+            params.append(sticker_format)
+        if sticker_type:
+            clauses.append("COALESCE(sticker_type, 'regular') = ?")
+            params.append(sticker_type)
+        query = f"SELECT * FROM packs WHERE {' AND '.join(clauses)} ORDER BY id DESC"
         
-        async with db.execute(query, params) as cursor:
+        async with db.execute(query, tuple(params)) as cursor:
             rows = await cursor.fetchall()
             return [dict(r) for r in rows]
 
@@ -123,11 +136,17 @@ async def db_get_packs_by_format(user_id: int, sticker_format: Optional[str]):
         return []
     return await get_user_packs(user_id, sticker_format=sticker_format)
 
-async def create_pack(user_id: int, name: str, title: str, sticker_format: str) -> int:
+async def create_pack(
+    user_id: int,
+    name: str,
+    title: str,
+    sticker_format: str,
+    sticker_type: str = "regular"
+) -> int:
     async with aiosqlite.connect(DATABASE_PATH) as db:
         cursor = await db.execute(
-            "INSERT INTO packs (user_id, name, title, sticker_format) VALUES (?, ?, ?, ?)",
-            (user_id, name, title, sticker_format)
+            "INSERT INTO packs (user_id, name, title, sticker_format, sticker_type) VALUES (?, ?, ?, ?, ?)",
+            (user_id, name, title, sticker_format, sticker_type)
         )
         pack_id = cursor.lastrowid
         await db.commit()
